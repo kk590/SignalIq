@@ -3,11 +3,13 @@ services:
     name: signaliq
     env: python
     buildCommand: pip install --upgrade pip && pip install -r requirements.txt
-    startCommand: streamlit run app.py --server.port $PORT --server.address 0.0.0.0
+    startCommand: python start.py
     envVars:
       - key: HUGGINGFACE_API_KEY
         sync: false
-      - key: KEYGEN_ACCOUNT_ID
+      - key: SAAS_ADMIN_URL
+        sync: false
+      - key: PAYMENT_WEBHOOK_SECRET
         sync: false
       - key: PYTHON_VERSION
         value: 3.11.9
