@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -17,6 +18,23 @@ INTERVAL_DAYS = {
 }
 
 DB_PATH = Path(os.environ.get("SIGNALIQ_ENTITLEMENTS_DB", "data/entitlements.sqlite"))
+
+
+def normalize_phone(phone: str) -> str:
+    """Keep digits only; empty if none."""
+    return re.sub(r"\D+", "", str(phone or "").strip())
+
+
+def phones_match(a: str, b: str) -> bool:
+    """Match full digit string or last 10 digits (handles +91 / 0 prefix)."""
+    da, db = normalize_phone(a), normalize_phone(b)
+    if not da or not db:
+        return False
+    if da == db:
+        return True
+    if len(da) >= 10 and len(db) >= 10 and da[-10:] == db[-10:]:
+        return True
+    return False
 
 
 def _utcnow() -> datetime:
@@ -81,6 +99,7 @@ def grant_access(
     days = INTERVAL_DAYS.get(interval_key, 30)
     now = _utcnow()
     status_u = str(status or "").upper()
+    phone_store = normalize_phone(phone) or (phone or "").strip()[:32] or None
 
     conn = _connect()
     try:
@@ -115,9 +134,9 @@ def grant_access(
             """,
             (
                 txn_id,
-                (phone or "")[:32] or None,
-                (email or "")[:256] or None,
-                (name or "")[:256] or None,
+                phone_store,
+                (email or "").strip().lower()[:256] or None,
+                (name or "").strip()[:256] or None,
                 (tier or "")[:64],
                 interval_key if interval_key in INTERVAL_DAYS else "month",
                 until_dt.isoformat() + "Z",
@@ -143,28 +162,31 @@ def active_grant(*, phone: str = "", email: str = "", txn_id: str = "") -> Optio
     now = _utcnow()
     conn = _connect()
     try:
-        clauses = ["status = 'active'"]
-        params: list[Any] = []
-        identity = []
-        if phone:
-            identity.append("phone = ?")
-            params.append(phone.strip())
-        if email:
-            identity.append("email = ?")
-            params.append(email.strip().lower())
         if txn_id:
-            identity.append("txn_id = ?")
-            params.append(txn_id.strip())
-        if not identity:
+            row = conn.execute(
+                "SELECT * FROM access_grants WHERE status = 'active' AND txn_id = ? "
+                "ORDER BY paid_until DESC LIMIT 1",
+                (txn_id.strip(),),
+            ).fetchone()
+        elif phone:
+            rows = conn.execute(
+                "SELECT * FROM access_grants WHERE status = 'active' "
+                "ORDER BY paid_until DESC LIMIT 200"
+            ).fetchall()
+            row = None
+            for r in rows:
+                if phones_match(phone, r["phone"] or ""):
+                    row = r
+                    break
+        elif email:
+            row = conn.execute(
+                "SELECT * FROM access_grants WHERE status = 'active' AND email = ? "
+                "ORDER BY paid_until DESC LIMIT 1",
+                (email.strip().lower(),),
+            ).fetchone()
+        else:
             return None
-        sql = (
-            "SELECT * FROM access_grants WHERE "
-            + " AND ".join(clauses)
-            + " AND ("
-            + " OR ".join(identity)
-            + ") ORDER BY paid_until DESC LIMIT 1"
-        )
-        row = conn.execute(sql, params).fetchone()
+
         if not row:
             return None
         until = _parse_time(row["paid_until"])
