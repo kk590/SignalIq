@@ -1,1 +1,1 @@
-"""SignalIQ payments — Lösung (saas-admin) UPI/cash unlock, Measulor-style."""
+"""SignalIQ payments package — Lösung checkout + local entitlements."""
