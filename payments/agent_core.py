@@ -1,6 +1,7 @@
 """SignalIQ Streamlit main — Lösung payment gate + multi-agent UI (no Keygen).
 
 Phone login: local grant + Lösung PAID lookup by phone.
+LLM: OpenRouter (OPENROUTER_API_KEY).
 """
 from __future__ import annotations
 
@@ -26,49 +27,52 @@ UPI_ID = (os.environ.get("SIGNALIQ_UPI_ID") or os.environ.get("UPI_ID") or "").s
 UPI_NAME = (os.environ.get("SIGNALIQ_UPI_NAME") or os.environ.get("UPI_NAME") or "SignalIQ").strip()
 
 
-def get_hf_key() -> str:
+def get_openrouter_key() -> str:
     try:
-        key = st.secrets.get("HUGGINGFACE_API_KEY", "")
-        if key:
-            return key
+        for name in ("OPENROUTER_API_KEY", "OPENROUTER_KEY"):
+            key = st.secrets.get(name, "")
+            if key:
+                return key
     except Exception:
         pass
-    key = os.environ.get("HUGGINGFACE_API_KEY", "")
-    if key:
-        return key
+    for name in ("OPENROUTER_API_KEY", "OPENROUTER_KEY"):
+        key = os.environ.get(name, "")
+        if key:
+            return key
     try:
         for path in [".streamlit/secrets.toml", "secrets.toml"]:
             if os.path.exists(path):
                 with open(path) as f:
                     for line in f:
-                        if "HUGGINGFACE_API_KEY" in line:
+                        if "OPENROUTER_API_KEY" in line or "OPENROUTER_KEY" in line:
                             return line.split("=", 1)[1].strip().strip('"').strip("'")
     except Exception:
         pass
     return ""
 
 
-HF_KEY = get_hf_key()
+OPENROUTER_KEY = get_openrouter_key()
 
 
 class LLM:
-    ROUTER_URL = "https://router.huggingface.co/v1/chat/completions"
+    ROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
     MODELS = {
-        "Llama 3.3 70B (Best)": "meta-llama/Llama-3.3-70B-Instruct",
-        "Qwen 2.5 72B (Smart)": "Qwen/Qwen2.5-72B-Instruct",
-        "Mistral Small (Fast)": "mistralai/Mistral-Small-24B-Instruct-2501",
+        "Llama 3.3 70B (Best)": "meta-llama/llama-3.3-70b-instruct",
+        "Qwen 2.5 72B (Smart)": "qwen/qwen-2.5-72b-instruct",
+        "Mistral Small (Fast)": "mistralai/mistral-small-24b-instruct-2501",
+        "GPT-4o mini (Fast)": "openai/gpt-4o-mini",
+        "Claude 3.5 Haiku": "anthropic/claude-3.5-haiku",
     }
     TOKEN_HELP = (
-        "**How to fix — create a token with Inference Providers access:**\n\n"
-        "1. Go to **https://huggingface.co/settings/tokens**\n"
-        "2. Click **New token** → choose **Fine-grained**\n"
-        "3. Under *User permissions* → tick ✅ **Make calls to Inference Providers**\n"
-        "4. Click **Generate** → copy the token\n"
-        "5. Set `HUGGINGFACE_API_KEY` in secrets or env\n"
-        "6. Restart the app"
+        "**How to fix — set an OpenRouter API key:**\n\n"
+        "1. Go to **https://openrouter.ai/keys**\n"
+        "2. Create a key and copy it\n"
+        "3. Set `OPENROUTER_API_KEY` in Render env / Streamlit secrets\n"
+        "4. Restart the app\n\n"
+        "Optional: set `OPENROUTER_SITE_URL` and `OPENROUTER_APP_NAME` for rankings."
     )
 
-    def __init__(self, api_key, model_id="meta-llama/Llama-3.3-70B-Instruct"):
+    def __init__(self, api_key, model_id="meta-llama/llama-3.3-70b-instruct"):
         self.api_key = api_key
         self.model = model_id
 
@@ -76,6 +80,8 @@ class LLM:
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
+            "HTTP-Referer": os.environ.get("OPENROUTER_SITE_URL", "https://signaliq.app"),
+            "X-Title": os.environ.get("OPENROUTER_APP_NAME", "SignalIQ"),
         }
         payload = {
             "model": self.model,
@@ -92,17 +98,16 @@ class LLM:
                     data = resp.json()
                     return data["choices"][0]["message"]["content"].strip()
                 if resp.status_code == 503 and attempt == 0:
-                    time.sleep(20)
+                    time.sleep(10)
                     continue
                 code = resp.status_code
                 hints = {
-                    401: "❌ Invalid or expired API key.\n\n" + self.TOKEN_HELP,
-                    402: "❌ Payment required. Enable billing at https://huggingface.co/settings",
-                    403: "❌ Permission denied — token cannot call Inference Providers.\n\n"
-                    + self.TOKEN_HELP,
-                    404: f"❌ Model `{self.model}` not found on the router.",
+                    401: "❌ Invalid or expired OpenRouter API key.\n\n" + self.TOKEN_HELP,
+                    402: "❌ Payment required. Add credits at https://openrouter.ai/settings/credits",
+                    403: "❌ Permission denied for this model/key.\n\n" + self.TOKEN_HELP,
+                    404: f"❌ Model `{self.model}` not found on OpenRouter.",
                     429: "⏳ Rate-limit hit. Wait 60 s and try again.",
-                    503: "⏳ Model still loading — try again in 30 s.",
+                    503: "⏳ Provider busy — try again in 30 s.",
                 }
                 return hints.get(code, f"❌ HTTP {code}: {resp.text[:300]}")
             except requests.exceptions.Timeout:
@@ -111,7 +116,7 @@ class LLM:
                 return "❌ Request timed out. Please try again."
             except Exception as e:
                 return f"❌ Unexpected error: {e}"
-        return "⏳ Model still loading — try again in 30 s."
+        return "⏳ Provider busy — try again in 30 s."
 
 
 class SSLTool:
@@ -529,11 +534,11 @@ def render_checkout():
 
 def render_agent_ui():
     with st.sidebar.expander("🤖 AI Status", expanded=True):
-        if HF_KEY:
-            st.success("✅ Hugging Face Connected")
-            st.caption(f"Key: hf_…{HF_KEY[-6:]}")
+        if OPENROUTER_KEY:
+            st.success("✅ OpenRouter Connected")
+            st.caption(f"Key: …{OPENROUTER_KEY[-6:]}")
         else:
-            st.error("❌ HUGGINGFACE_API_KEY not found")
+            st.error("❌ OPENROUTER_API_KEY not found")
 
     with st.sidebar.expander("💳 Plan", expanded=True):
         st.write(f"**{st.session_state.tier or '—'}** · {st.session_state.interval or '—'}")
@@ -554,14 +559,14 @@ def render_agent_ui():
                 st.session_state[k] = False if k == "plan_active" else ("" if k != "paid_until" else None)
             st.rerun()
 
-    if not HF_KEY:
-        st.error("🚫 HUGGINGFACE_API_KEY is missing!")
+    if not OPENROUTER_KEY:
+        st.error("🚫 OPENROUTER_API_KEY is missing!")
         st.markdown(LLM.TOKEN_HELP)
         st.stop()
 
     st.sidebar.title("⚙️ System Controls")
     model_choice = st.sidebar.selectbox("AI Model:", list(LLM.MODELS.keys()))
-    llm = LLM(api_key=HF_KEY, model_id=LLM.MODELS[model_choice])
+    llm = LLM(api_key=OPENROUTER_KEY, model_id=LLM.MODELS[model_choice])
 
     mode = st.sidebar.radio("Operation Mode:", ["Deep Audit", "Lead Hunter"])
     with st.sidebar.expander("👥 Active Agents"):
