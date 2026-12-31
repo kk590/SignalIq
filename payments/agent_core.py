@@ -1,4 +1,7 @@
-"""SignalIQ Streamlit main — Lösung payment gate + multi-agent UI (no Keygen)."""
+"""SignalIQ Streamlit main — Lösung payment gate + multi-agent UI (no Keygen).
+
+REDEPLOY: pure Python agent_core (no ac.b64 loader).
+"""
 from __future__ import annotations
 
 import os
